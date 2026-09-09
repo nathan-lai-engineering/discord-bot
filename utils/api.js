@@ -16,7 +16,7 @@ async function request(method, route, data, args={}){
             data,
             ...config,
         });
-        return apiResponse.data;
+        return apiResponse;
     } catch (error) {
         const status = error.response?.status;
         throw new Error(`API ${method.toUpperCase()} ${route} failed${status ? ` (${status})` : ''}: ${error.message}`, { cause: error });

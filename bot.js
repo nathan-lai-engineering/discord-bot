@@ -34,11 +34,9 @@ client.dbLogin = getOracleCredentials();
 client.debugMode = true;
 client.enabledModules = ['riot', 'tiktok', 'holidays', 'birthday', 'translate', 'vc_alert', 'distube'];
 if("NATHANLAI_API_KEY" in process.env){
-  client.personalApiKey = process.env["NATHANLAI_API_KEY"];
   logDebug(client, "Nathan Lai Personal API Key found.");
 }
 if("NATHANLAI_API_URL" in process.env){
-  client.personalApiUrl = process.env["NATHANLAI_API_URL"];
   logDebug(client, "Nathan Lai Personal API URL found.");
 }
 

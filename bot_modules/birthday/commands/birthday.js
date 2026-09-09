@@ -1,8 +1,6 @@
-const { SlashCommandBuilder } = require('discord.js');
-const {log, logDebug} = require('../../../utils/log.js');
+const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const oracledb = require('oracledb');
-const { oracleQuery } = require('../../../utils/oracle.js');
-const axios = require('axios');
+const { log, oracle , api} = require('../../../utils');
 
 
 module.exports = {
@@ -54,7 +52,7 @@ module.exports = {
  * @returns 
  */
 async function birthdaySet(interaction){
-    logDebug(interaction.client, 'Updating Birthday notification channel on database');
+    log.logDebug(interaction.client, 'Updating Birthday notification channel on database');
     let connection = await oracledb.getConnection(interaction.client.dbLogin);
     try{
         // check if user is admin
@@ -98,7 +96,7 @@ async function birthdaySet(interaction){
         interaction.reply({content: 'You are no admin!', ephemeral: true});
     }
     catch(error){
-        logDebug(interaction.client, error);
+        log.logDebug(interaction.client, error);
     }
     finally{
         if(connection)
@@ -112,12 +110,12 @@ async function birthdaySet(interaction){
  * @returns 
  */
 async function birthdayRegister(interaction){
-    logDebug(interaction.client, 'Updating Discord Birthday on database');
+    log.logDebug(interaction.client, 'Updating Discord Birthday on database');
     let month = interaction.options.getNumber('month') - 1;
     let day = interaction.options.getNumber('day');
     if(month >= 0 && month <= 11){
         if(day >= 1 && day <= 31){
-            await oracleQuery(
+            await oracle.oracleQuery(
                 `MERGE INTO discord_accounts USING dual ON (discord_id=:discord_id)
                 WHEN MATCHED THEN UPDATE SET birth_month=:month, birth_day=:day
                 WHEN NOT MATCHED THEN INSERT
@@ -127,17 +125,17 @@ async function birthdayRegister(interaction){
                 day: day},
                 {autoCommit:true},
                 client);
-                logDebug(interaction.client, "Birthday registered and updated to database");
+                log.logDebug(interaction.client, "Birthday registered and updated to database");
                 return interaction.reply({content:'Birthday Registered!', ephemeral:true});
         }
     }
 
     interaction.reply({content:'You did not put a real date', content: ephemeral});
-    logDebug(interaction.client, "Failure to input birthday date");
+    log.logDebug(interaction.client, "Failure to input birthday date");
 }
 
 /**
- * Replies to the user with the next birthday
+ * Replies to the user with a full list of upcoming birthdays as an embed
  * @param {} interaction 
  */
 async function birthdayNext(interaction){
@@ -145,57 +143,80 @@ async function birthdayNext(interaction){
 
     const today = new Date();
     today.setTime(today.getTime() - (8*60*60*1000))
-    let month = today.getMonth();
-    let date = today.getDate();
     let year = today.getFullYear();
 
-    if(client.personalApiKey){
-        logDebug(interaction.client, "Using Nathan Lai Postgres DB");
-        const birthdayResponse = await axios.get(
-            `${client.personalApiUrl}/discord/accounts/birthdays`,
-            {
-                headers: {
-                    'x-api-key': client.personalApiKey,
-                },
-            }
-        );
-        if(birthdayResponse){
-            const discordBirthdays = birthdayResponse.data;
-            const guildMembers = await interaction.guild.members.fetch();
-            const guildBirthdays = Object.fromEntries(
-                Object.entries(discordBirthdays).filter(([discordId]) => guildMembers.has(discordId))
-            );
-            console.log(guildBirthday);
-            //const sortedBirthdays = [];
-        }
+    // make api call to my personal api for access to db
+    let discordBirthdays;
+    try {
+        discordBirthdays = (await api.get('/discord/birthdays')).data;
+    } catch (error) {
+        log.logDebug(interaction.client, error);
     }
-    else{
-        const result = await oracleQuery(
-            `SELECT discord_id, birth_month, birth_day 
-            FROM discord_accounts
-            ORDER BY birth_month, birth_day`,
-            {},
-            {}
+
+    if(discordBirthdays){
+        // for this guild, filter to only guild member birthdays
+        const guildMembers = await interaction.guild.members.fetch();
+        const guildBirthdays = Object.fromEntries(
+            Object.entries(discordBirthdays).filter(([discordId]) => guildMembers.has(discordId))
         );
-        if(result && result.rows.length > 0){
-            let nextBirthdayRow = null;
-            for(let row of result.rows){
-                if((row[1] > month || (row[1] == month && row[2] > date)) 
-                    && nextBirthdayRow == null){
-                    nextBirthdayRow = row;
+
+        // API are 1-indexed months, date is 0-indexed. normalize to 0-index
+        const sortedBirthdays = Object.entries(guildBirthdays)
+            .filter(([, birthday]) => birthday.month != null && birthday.date != null)
+            .map(([discordId, birthday]) => ({
+                discordId,
+                month: birthday.month - 1,
+                date: birthday.date,
+            }))
+            .sort((a, b) => (a.month - b.month) || (a.date - b.date)); // sort by month, date
+
+        // resolve each birthday to its actual next occurrence (this year, or next year if already passed)
+        const upcomingBirthdays = sortedBirthdays
+            .map(birthday => {
+                let birthdate = new Date(year, birthday.month, birthday.date);
+                if(birthdate < today){
+                    birthdate = new Date(year + 1, birthday.month, birthday.date);
                 }
+                return { ...birthday, birthdate };
+            })
+            .sort((a, b) => a.birthdate - b.birthdate);
+
+        if(upcomingBirthdays.length > 0){
+            // Discord embed descriptions are capped at 4096 characters; cut off and note how many didn't fit
+            const DESCRIPTION_LIMIT = 4000;
+            const lines = [];
+            let cutOffCount = 0;
+            for(let i = 0; i < upcomingBirthdays.length; i++){
+                const birthday = upcomingBirthdays[i];
+                const dayDifference = Math.floor((birthday.birthdate - today) / (1000 * 60 * 60 * 24));
+                const dateLabel = birthday.birthdate.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+                const line = `• <@${birthday.discordId}> — ${dateLabel} (in ${dayDifference} day${dayDifference === 1 ? '' : 's'})`;
+
+                if(lines.join('\n').length + line.length + 1 > DESCRIPTION_LIMIT){
+                    cutOffCount = upcomingBirthdays.length - i;
+                    break;
+                }
+                lines.push(line);
             }
-            if(nextBirthdayRow == null){
-                nextBirthdayRow = result.rows[0];
+
+            const embed = new EmbedBuilder()
+                .setTitle('🎂 Next Birthdays')
+                .setDescription(lines.join('\n'))
+                .setColor(0xF5A623);
+
+            if(cutOffCount > 0){
+                embed.setFooter({ text: `+${cutOffCount} more not shown` });
             }
-            let birthdate = new Date(year, nextBirthdayRow[1], nextBirthdayRow[2]);
-            let timeDiff = (birthdate - today) / (1000 * 60 * 60 * 24);
-            let dayDiff = Math.floor(timeDiff);
-            let hourDiff = Math.floor((timeDiff - dayDiff) * 24);
-            interaction.reply({content: `Next birthday is <@${nextBirthdayRow[0]}>'s in **${dayDiff} days** & **${hourDiff} hours**`, ephemeral: true});
+
+            interaction.reply({ embeds: [embed], ephemeral: true });
         }
         else {
-            logDebug(client, 'Birthday next had no results');
+            log.logDebug(client, 'No upcoming birthdays.');
+            interaction.reply({ content: 'No upcoming birthdays.', ephemeral: true });
         }
+    }
+    else {
+        log.logDebug(client, 'Birthday next had no results');
+        interaction.reply({ content: 'No birthday data available.', ephemeral: true });
     }
 }
