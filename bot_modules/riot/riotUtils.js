@@ -264,7 +264,8 @@ function calculateLpChange(oldTier, oldRank, oldLp, newTier, newRank, newLp){
             return  `${symbol} ${newLp - oldLp} LP ${symbol}`
         }
     }
-    if(RANKS.indexOf(newRank) > RANKS.indexOf(oldRank) || TIERS.indexOf(newTier) > TIERS.indexOf(oldTier)){
+    let tierChange = TIERS.indexOf(newTier) - TIERS.indexOf(oldTier);
+    if(tierChange > 0 || (tierChange == 0 && RANKS.indexOf(newRank) > RANKS.indexOf(oldRank))){
         return ':tada: **PROMOTED**:tada: '
     }
     else{

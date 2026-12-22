@@ -29,6 +29,10 @@ module.exports = {
         return request('get', route, undefined, args);
     },
 
+    async post(route, data, args={}){
+        return request('post', route, data, args);
+    },
+
     async put(route, data, args={}){
         return request('put', route, data, args);
     },

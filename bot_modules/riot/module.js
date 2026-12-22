@@ -2,11 +2,11 @@ const {log, logDebug} = require('../../utils/log.js');
 const Discord = require("discord.js");
 const axios = require('axios');
 const {roundToString, secondsToTime, topTraits, position, tftGametypes, leagueGametypes, leagueRoles, calculateLpChange, sleep, getRankedType, getRankedId, gamemodeImage, hasTftVictory} = require('./riotUtils.js');
-const oracledb = require('oracledb');
-const {oracleQuery} = require('../../utils/oracle.js');
+const api = require('../../utils/api.js');
 const API_PATHS = require('./riotApiPaths.json');
 
 const INTERVAL = 10 * 60 * 1000; // interval to check match history in second
+const ACTION_NAME = 'riot_poll';
 
 /**
  * Load the Riot Games match history tracker into the bot
@@ -16,16 +16,7 @@ const INTERVAL = 10 * 60 * 1000; // interval to check match history in second
 exports.load = (client) => {
     logDebug(client, 'Loading Riot Games module');
 
-    const checkRiotData = async () => {
-        //let lastChecked = Math.floor((Date.now() - INTERVAL) / 1000) - 60 * 60; // preserved for debugging
-        setTimeout(checkRiotData, INTERVAL);
-        let lastChecked;
-        try{
-            lastChecked = await getLastTimeChecked(client, INTERVAL);
-        }
-        catch(error){
-            return logDebug(client, error);
-        }
+    const pollRiotData = async (checkedFrom) => {
         logDebug(client, '[RIOT] Beginning interval check on Riot Web API');
 
         // get all registered riot accounts
@@ -39,8 +30,10 @@ exports.load = (client) => {
 
             for(let discordId in riotAccounts){
                 let riotAccount = riotAccounts[discordId];
+                if(!riotAccount[gametype])
+                    continue;
                 try{
-                    let apiString = `${apiPath}${riotAccount[gametype]['puuid']}/ids?startTime=${lastChecked}&start=0&count=20&api_key=${apiKey}`;
+                    let apiString = `${apiPath}${riotAccount[gametype]['puuid']}/ids?startTime=${checkedFrom}&start=0&count=20&api_key=${apiKey}`;
                     let res = await axios({method: 'get', url: apiString});
                     await sleep(50); // 1 api call every 50 ms to stay under 20 api calls every 1000 ms limit
                     // record which tracked players are in each match
@@ -68,7 +61,7 @@ exports.load = (client) => {
             guildChannels = await getGuildChannels(client);
 
             // gets all members who want to be tracked
-            subscribedMembers = await getSubscribedMembers(client);
+            subscribedMembers = await getSubscribedMembers(client, guildChannels);
         }
         else{
             logDebug(client, '[RIOT] No matches recently');
@@ -113,8 +106,24 @@ exports.load = (client) => {
         }
     logDebug(client, "[RIOT] All matches historied ⸻  ✓");
     }
+
+    const checkRiotData = async () => {
+        setTimeout(checkRiotData, INTERVAL);
+        let actionId;
+        try{
+            let checkedFrom = await getLastTimeChecked();
+            actionId = (await api.post(`/logs/actions/${ACTION_NAME}`, {})).data.id;
+            await pollRiotData(checkedFrom);
+            await api.put(`/logs/actions/${ACTION_NAME}/${actionId}`, {status: 'success'});
+        }
+        catch(error){
+            logDebug(client, error);
+            if(actionId)
+                await api.put(`/logs/actions/${ACTION_NAME}/${actionId}`, {status: 'failed', errorMessage: error.message}).catch(e => logDebug(client, e));
+        }
+    }
  
-    // setTimeout(checkRiotData, 10000);
+    setTimeout(checkRiotData, 10000);
 }       
 
 /**
@@ -122,27 +131,18 @@ exports.load = (client) => {
  * {
  * discordId: {
  *      summonerName, 
- *      [gametype]: {puuid, summonerId}
+ *      [gametype]: {puuid}
  * }}
  * @param {*} client 
  */
 async function getRiotAccounts(client){
     let riotAccounts = {};
-    let resRiotAccounts = await oracleQuery(
-        `SELECT discord_id, riot_id, riot_tag, gametype, puuid, summoner_id
-        FROM riot_accounts INNER JOIN puuids
-        USING(discord_id)`, [], {}, client);
-    if(resRiotAccounts != null && resRiotAccounts.rows.length > 0){
-        for(let rowRiotAccount of resRiotAccounts.rows){
-            let discordId = rowRiotAccount[0];
-            if(!(discordId in riotAccounts)){
-                riotAccounts[discordId] = {
-                    summonerName: rowRiotAccount[1] + " #" + rowRiotAccount[2]
-                };
-            }
-            riotAccounts[discordId][rowRiotAccount[3]] = {
-                puuid: rowRiotAccount[4],
-                summonerId: rowRiotAccount[5]};
+    let res = await api.get('/riot/accounts');
+    for(let discordId in res.data){
+        let {riotId, riotTag, puuids} = res.data[discordId];
+        riotAccounts[discordId] = {summonerName: riotId + " #" + riotTag};
+        for(let gametype in puuids){
+            riotAccounts[discordId][gametype] = {puuid: puuids[gametype]};
         }
     }
     logDebug(client, '[RIOT] Riot accounts acquired');
@@ -156,14 +156,13 @@ async function getRiotAccounts(client){
  */
 async function getGuildChannels(client){
     let guildChannels = {};
-    let resGuildChannels = await oracleQuery(
-        `SELECT guild_id, channel_id FROM notification_channels WHERE notification_type='riot'`, {}, {}, client);
-    if(resGuildChannels != null && resGuildChannels.rows.length > 0){
-        for(let resGuildChannel of resGuildChannels.rows){
-            let botGuilds = await client.guilds.fetch();
-            if(botGuilds.some((guildId) => guildId == resGuildChannel[0])){
-                guildChannels[resGuildChannel[0]] = await client.channels.fetch(resGuildChannel[1]);
-            }
+    let res = await api.get('/discord/channels');
+    let botGuilds = await client.guilds.fetch();
+    for(let {guildId, channelId} of res.data['riot_match_history'] ?? []){
+        if(botGuilds.has(guildId)){
+            let channel = await client.channels.fetch(channelId).catch(error => logDebug(client, error));
+            if(channel)
+                guildChannels[guildId] = channel;
         }
     }
     logDebug(client, '[RIOT] Notification channel IDs acquired');
@@ -173,22 +172,14 @@ async function getGuildChannels(client){
 /**
  * Gets an object with lists of subscribed members mapped to guild id
  * @param {*} client 
+ * @param {*} guildChannels 
  * @returns 
  */
-async function getSubscribedMembers(client){
+async function getSubscribedMembers(client, guildChannels){
     let subscribedMembers = {};
-    let resSubscribedMembers = await oracleQuery(
-        `SELECT guild_id, discord_id 
-        FROM NOTIFICATION_MEMBERS 
-        WHERE toggle=1 AND notification_type='riot'`
-        ,{},{}, client);
-    if(resSubscribedMembers != null && resSubscribedMembers.rows.length > 0){
-        for(let resSubscribedMember of resSubscribedMembers.rows){
-            if(!(resSubscribedMember[0] in subscribedMembers)){
-                subscribedMembers[resSubscribedMember[0]] = [];
-            }
-            subscribedMembers[resSubscribedMember[0]].push(resSubscribedMember[1]);
-        }
+    for(let guildId in guildChannels){
+        let res = await api.get(`/discord/guilds/${guildId}/channels/riot_match_history/subscribers`);
+        subscribedMembers[guildId] = res.data;
     }
     logDebug(client, '[RIOT] Subscribed discord members acquired');
     return subscribedMembers;
@@ -196,7 +187,7 @@ async function getSubscribedMembers(client){
 
 /**
  * Gets the subscribed riot accounts in a match in the following format
- * {puuid: {summonerName, summonerId}}
+ * {puuid: {summonerName}}
  * @param {*} client 
  * @param {*} riotAccounts 
  * @param {*} matchMembers 
@@ -210,7 +201,6 @@ function formatMatchMembers(riotAccounts, matchMembers, subscribedMembers, gamet
             let puuid = riotAccounts[discordId][gametype]['puuid'];
             matchRiotAccounts[puuid] = {
                 summonerName: riotAccounts[discordId]['summonerName'],
-                summonerId: riotAccounts[discordId][gametype]['summonerId'],
             }
         }
     }
@@ -368,50 +358,35 @@ function createTftEmbed(client, tftMatch, matchRiotAccounts, lpStrings){
 /**
  * Updates the rank info in the database
  * @param {*} client 
- * @param {*} queue 
- * @param {*} puuid 
  * @param {*} gametype 
- * @param {*} tier 
- * @param {*} rank 
- * @param {*} leaguePoints 
+ * @param {*} puuid 
+ * @param {*} currentRank LeagueEntryDTO
  */
-async function updateRank(client, queue, puuid, gametype, tier, rank, leaguePoints){
-    let connection = await oracledb.getConnection(client.dbLogin);
+async function updateRank(client, gametype, puuid, currentRank){
     try{
-        await connection.execute(
-            `MERGE INTO ranks USING dual ON (puuid=:puuid AND queue=:queue)
-            WHEN MATCHED THEN UPDATE SET tier=:tier, tier_rank=:tier_rank, league_points=:league_points
-            WHEN NOT MATCHED THEN INSERT
-            VALUES(:queue, :puuid, :gametype, :tier, :tier_rank, :league_points)`,
-            {queue: queue,
-            puuid: puuid,
-            gametype: gametype,
-            tier: tier,
-            tier_rank: rank,
-            league_points:leaguePoints},
-            {autoCommit:true});
+        await api.put(`/riot/${gametype}/${puuid}/${currentRank['queueType']}/rank`, {
+            tier: currentRank['tier'],
+            tierRank: currentRank['rank'],
+            leaguePoints: currentRank['leaguePoints']
+        });
     }
     catch(error){
         logDebug(client, error);
-    }
-    finally {
-        if(connection)
-            connection.close();
     }
 }
 
 /**
  * Returns the LeagueEntryDTO from Riot Web API
  * @param {*} client 
- * @param {*} summonerId 
+ * @param {*} puuid 
  * @param {*} gametype 
  * @param {*} queueId 
  * @returns 
  */
-async function getCurrentRank(client, summonerId, gametype, queueId){
+async function getCurrentRank(client, puuid, gametype, queueId){
     logDebug(client, '[RIOT] Acquiring current rank from Riot WEB API');
     try{
-        let apiString = `${API_PATHS[gametype]['rank']}${summonerId}?api_key=${client.apiKeys[gametype]}`
+        let apiString = `${API_PATHS[gametype]['rankByPuuid']}${puuid}?api_key=${client.apiKeys[gametype]}`
         let res = await axios({method:'get', url: apiString});
         sleep(50);
         let rankQueue = res.data.find((queue) => getRankedId(queue['queueType']) == queueId);
@@ -426,25 +401,20 @@ async function getCurrentRank(client, summonerId, gametype, queueId){
 }
 
 /**
- * Returns the ranked row from database
- * @param {*} client acquiring last
- * @param {*} puuid 
+ * Returns the last saved rank {tier, tierRank, leaguePoints} of a queue from the database
+ * @param {*} client 
  * @param {*} gametype 
+ * @param {*} puuid 
  * @param {*} queue 
  */
-async function getLastRank(client, puuid, queue){
+async function getLastRank(client, gametype, puuid, queue){
     logDebug(client, '[RIOT] Acquiring last rank from database');
-    let res = await oracleQuery(
-        `SELECT * 
-        FROM ranks 
-        WHERE queue=:queue AND puuid=:puuid`, 
-        {queue: queue,
-        puuid: puuid}, 
-        {},
-        client
-    );
-    if(res && res.rows.length > 0){
-        return res.rows[0];
+    try{
+        let res = await api.get(`/riot/${gametype}/${puuid}`);
+        return res.data.ranks[queue] ?? null;
+    }
+    catch(error){
+        logDebug(client, error);
     }
     return null;
 }
@@ -472,15 +442,14 @@ async function manageLpStrings(client, match, matchRiotAccounts){
     for(let puuid in matchRiotAccounts){
         lpStrings[puuid] = "";
         if([420, 440, 1100, 1160].includes(queueId)){
-            let summonerId = matchRiotAccounts[puuid]['summonerId'];
             // gets LeagueEntryDTO
-            let currentRank = await getCurrentRank(client, summonerId, gametype, queueId);
+            let currentRank = await getCurrentRank(client, puuid, gametype, queueId);
             if(currentRank != null){
-                let lastRank = await getLastRank(client, puuid, getRankedType(queueId));
-                await updateRank(client, currentRank['queueType'], puuid, gametype, currentRank['tier'], currentRank['rank'], currentRank['leaguePoints']);
+                let lastRank = await getLastRank(client, gametype, puuid, getRankedType(queueId));
+                await updateRank(client, gametype, puuid, currentRank);
                 let rankString = `${currentRank['tier'].slice(0,1).toUpperCase() + currentRank['tier'].slice(1).toLowerCase()} ${currentRank['rank']} ${currentRank['leaguePoints']} LP`
                 if(lastRank != null){
-                    let lpChange = calculateLpChange(lastRank[3], lastRank[4], lastRank[5], currentRank['tier'], currentRank['rank'], currentRank['leaguePoints']);
+                    let lpChange = calculateLpChange(lastRank['tier'], lastRank['tierRank'], lastRank['leaguePoints'], currentRank['tier'], currentRank['rank'], currentRank['leaguePoints']);
                     
                     lpStrings[puuid] = ` • ${lpChange} ${rankString}`;
                 }
@@ -494,46 +463,18 @@ async function manageLpStrings(client, match, matchRiotAccounts){
 }
 
 /**
- * Gets the last unix time the web api was checked from database and update that with current time
- * Leaves a "gap" between the current time updated and the actual web api check which leaves room for overlap (< 1 second)
- * @param {*} client 
- * @param {*} interval 
+ * Gets the unix time the last successful poll started, so no match is skipped after a failure or restart
+ * Defaults to one interval ago if there has never been a successful poll
  * @returns 
  */
-async function getLastTimeChecked(client){
-    logDebug(client, '[RIOT] Acquiring time of last API check');
-
-    // default value of around last time interval was checked
-    let lastTimeChecked = Math.floor((Date.now() - INTERVAL) / 1000);
-
-    let connection = await oracledb.getConnection(client.dbLogin);
+async function getLastTimeChecked(){
     try{
-        // get last time checked from database
-        let result = await connection.execute(`SELECT unix_time FROM timestamps WHERE name='riot'`, {}, {});
-
-        // setting to database value if it exists
-        if(result && result.rows.length > 0){
-            lastTimeChecked = result.rows[0][0];
-        }
-
-        // update the database with current time
-        
-        await connection.execute(
-        `MERGE INTO timestamps USING dual ON (name=:name)
-        WHEN MATCHED THEN UPDATE SET unix_time=:unix_time
-        WHEN NOT MATCHED THEN INSERT
-        VALUES(:name, :unix_time)`,
-        {name:"riot",
-        unix_time: Math.floor(Date.now()/1000)}, 
-        {autoCommit:true});
-
+        let res = await api.get(`/logs/actions/${ACTION_NAME}`);
+        return Math.floor(new Date(res.data.startedAt).getTime() / 1000);
     }
     catch(error){
-        logDebug(client, error);
+        if(error.cause?.response?.status == 404)
+            return Math.floor((Date.now() - INTERVAL) / 1000);
+        throw error;
     }
-    finally{
-        if(connection)
-            connection.close();
-    }
-    return lastTimeChecked;
 }
