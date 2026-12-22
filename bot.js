@@ -96,7 +96,7 @@ if(client.debugMode)
 // BOT OPERATION
 // =============================================================
 // oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => {
-Promise.all(['discord', 'deepl'].map(getApiKey)).then(([discord, deepl]) => {
+getApiKeys().then(([discord, deepl]) => {
   // load api keys from nathanlai-api
   client.apiKeys = {discord, deepl};
   // client.apiKeys = {};
@@ -168,6 +168,23 @@ Promise.all(['discord', 'deepl'].map(getApiKey)).then(([discord, deepl]) => {
   // BOT LOGIN
   client.login(client.apiKeys['discord']).catch(console.error);
 });
+
+/**
+ * Gets all api keys, retrying with exponential backoff capped at 1 minute
+ */
+async function getApiKeys(){
+  let delay = 1000;
+  while(true){
+    try{
+      return await Promise.all(['discord', 'deepl'].map(getApiKey));
+    }
+    catch(error){
+      log(`Failed to get API keys, retrying in ${delay / 1000}s: ${error.message}`);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 60000);
+    }
+  }
+}
 
 /**
  * Gets an api key from the private nathanlai-api
