@@ -37,7 +37,7 @@ client.on('error', console.error);
 // client.dbLogin = getOracleCredentials();
 client.debugMode = true;
 // client.enabledModules = ['riot', 'tiktok', 'holidays', 'birthday', 'translate', 'vc_alert', 'distube'];
-client.enabledModules = ['holidays', 'translate', 'distube'];
+client.enabledModules = ['riot', 'holidays', 'translate', 'distube'];
 if("NATHANLAI_API_KEY" in process.env){
   logDebug(client, "Nathan Lai Personal API Key found.");
 }
@@ -96,9 +96,9 @@ if(client.debugMode)
 // BOT OPERATION
 // =============================================================
 // oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => {
-getApiKeys().then(([discord, deepl]) => {
+getApiKeys().then(([discord, deepl, league, tft]) => {
   // load api keys from nathanlai-api
-  client.apiKeys = {discord, deepl};
+  client.apiKeys = {discord, deepl, league, tft};
   // client.apiKeys = {};
   // for(let apiKey of res.rows){
   //   client.apiKeys[apiKey[0]] = apiKey[1];
@@ -176,7 +176,7 @@ async function getApiKeys(){
   let delay = 1000;
   while(true){
     try{
-      return await Promise.all(['discord', 'deepl'].map(getApiKey));
+      return await Promise.all(['discord', 'deepl', 'league', 'tft'].map(getApiKey));
     }
     catch(error){
       log(`Failed to get API keys, retrying in ${delay / 1000}s: ${error.message}`);

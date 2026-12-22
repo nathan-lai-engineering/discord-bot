@@ -1,8 +1,8 @@
 const { SlashCommandBuilder } = require('discord.js');
 const {log, logDebug} = require('../../../utils/log.js');
-const oracledb = require('oracledb');
 const axios = require('axios');
 const apiPaths = require('../riotApiPaths.json');
+const api = require('../../../utils/api.js');
 
 module.exports = {
 	data: new SlashCommandBuilder()
@@ -57,56 +57,34 @@ module.exports = {
 async function riotSet(interaction){
 
     logDebug(interaction.client, 'Updating Riot notification channel on database');
-    const oracleLogin = require('../../../oracledb.json');
-    let connection = await oracledb.getConnection(interaction.client.dbLogin);
     try{
         // check if user is admin
-        let adminFlag = await connection.execute(
-            `SELECT admin
-            FROM discord_accounts
-            WHERE discord_id=:0`,
-            [interaction.member.id],
-            {}
-        );
-        if(!adminFlag.rows || adminFlag.rows.length <= 0 || !adminFlag.rows[0][0]){
-            return interaction.reply({content: `You aren't an admin, you can't do that FlowerFool`, ephemeral: true});
+        let account;
+        try{
+            account = (await api.get(`/discord/accounts/${interaction.member.id}`)).data;
         }
+        catch(error){
+            if(error.cause?.response?.status != 404)
+                throw error;
+        }
+        if(!account?.discordBotAdmin)
+            return interaction.reply({content: `You aren't an admin, you can't do that FlowerFool`, ephemeral: true});
 
         // insert guild info if doesnt exist
-        await connection.execute(
-            `INSERT INTO guilds (guild_id)
-            SELECT :guild_id
-            FROM dual
-            WHERE NOT EXISTS(
-                SELECT * FROM guilds
-                WHERE (guild_id = :guild_id)
-            )`,
-            {guild_id: interaction.guild.id},
-            {}
-        );
-    
+        await api.put(`/discord/guilds/${interaction.guild.id}`, {});
+
         // upsert notification channel
-        await connection.execute(
-            `MERGE INTO notification_channels USING dual ON (guild_id=:guild_id AND notification_type='riot')
-            WHEN MATCHED THEN UPDATE SET channel_id=:channel_id
-            WHEN NOT MATCHED THEN INSERT
-            VALUES(:guild_id, 'riot', :channel_id)`,
-        {guild_id: interaction.guild.id,
-        channel_id: interaction.channel.id},
-        {autoCommit:true});
+        await api.put(`/discord/guilds/${interaction.guild.id}/channels/riot_match_history`, {channelId: interaction.channel.id});
         return interaction.reply({content: 'Channel successfully set!', ephemeral: true});
     }
     catch(error){
-        logDebug(interaction.client, error);
-    }
-    finally{
-        if(connection)
-            connection.close();
+        logDebug(interaction.client, error.message);
+        interaction.reply({content: 'Database error.', ephemeral: true});
     }
 }
 
 /**
- * Registers a discord user to a riot account. Repeated usage only updates summoner name.
+ * Registers a discord user to a riot account. Repeated usage only updates the account.
  * @param {*} interaction 
  */
 async function riotRegister(interaction){
@@ -121,126 +99,58 @@ async function riotRegister(interaction){
         riotIdInput = riotIdInput.split(":")[1];
     }
 
+    const adminDiscordId = process.env.BOT_ADMIN_DISCORD_ID;
+    if(!adminDiscordId)
+        return interaction.reply({content: 'Riot registration is not configured.', ephemeral: true});
+
+    await interaction.deferReply();
+
     // acquire account data for both league and tft from Riot Web API
     var accountData = {
         riotId: riotIdInput,
         riotTag: riotTagInput,
-        puuids: {},
-        summonerIds: {}
+        puuids: {}
     };
 
     // read riot web api for id, tag, and puuid
     for(let gametype in apiPaths){
-        let apiKey = interaction.client.apiKeys[gametype];
         let apiPath = apiPaths[gametype]['account'];
-        let apiString = `${apiPath}${riotIdInput}/${riotTagInput}?api_key=${apiKey}`
+        let apiString = `${apiPath}${encodeURIComponent(riotIdInput)}/${encodeURIComponent(riotTagInput)}`;
         try{
-            let res = await axios({
-                method: 'get',
-                url: apiString
-            });
+            let res = await axios.get(apiString, riotHeaders(interaction.client, gametype));
             let resData = res.data;
             accountData['riotId'] = resData['gameName'];
             accountData['riotTag'] = resData['tagLine'];
             accountData['puuids'][gametype] = resData['puuid'];
         }
         catch(error){
-            logDebug(interaction.client, error);
+            logDebug(interaction.client, error.message);
         }
     }
 
-    // read riot web api for summoner id
-    for(let gametype in apiPaths){
-        let apiKey = interaction.client.apiKeys[gametype];
-        let apiPath = apiPaths[gametype]['summonerPuuid'];
-        let apiString = `${apiPath}${accountData['puuids'][gametype]}?api_key=${apiKey}`
-        try{
-            let res = await axios({
-                method: 'get',
-                url: apiString
+    if(Object.keys(accountData['puuids']).length == 0)
+        return interaction.editReply({content: `That account could not be found.`});
+
+    try{
+        await api.put(`/riot/accounts/${encodeURIComponent(accountData['riotId'])}/${encodeURIComponent(accountData['riotTag'])}`, {discordId: discordId});
+
+        for(let gametype in accountData['puuids']){
+            await api.put(`/riot/${gametype}/${accountData['puuids'][gametype]}`, {
+                riotId: accountData['riotId'],
+                riotTag: accountData['riotTag'],
+                adminDiscordId: adminDiscordId
             });
-            let summonerId = res.data['id'];
-            accountData['summonerIds'][gametype] = summonerId;
+            await updateRank(interaction.client, gametype, accountData['puuids'][gametype]);
         }
-        catch(error){
-            logDebug(interaction.client, error);
-        }
+
+        await api.put(`/discord/guilds/${interaction.guild.id}/channels/riot_match_history/subscribers/${discordId}`, {});
+
+        interaction.editReply({content: `You have registered to the Riot account of: ${accountData['riotId']}#${accountData['riotTag']}`});
     }
-
-    // update database with new account data
-    if(Object.keys(accountData).length > 0){
-        let connection = await oracledb.getConnection(interaction.client.dbLogin);
-
-
-        try{
-            // upsert discord account
-            await upsertUser(connection, discordId);
-    
-            // upsert riot account
-            await connection.execute(
-                `MERGE INTO riot_accounts USING dual ON (discord_id=:discord_id)
-                WHEN MATCHED THEN UPDATE SET riot_id=:riot_id, riot_tag=:riot_tag
-                WHEN NOT MATCHED THEN INSERT
-                VALUES(:discord_id, :riot_id, :riot_tag)`,
-            {discord_id: discordId,
-            riot_id: accountData['riotId'],
-            riot_tag: accountData['riotTag']
-            },
-            {});
-
-            // upsert puuids information
-            for(let gametype in apiPaths){
-                await connection.execute(
-                    `INSERT INTO puuids (puuid, gametype, discord_id, summoner_id)
-                    SELECT :puuid, :gametype, :discord_id, :summoner_id
-                    FROM dual
-                    WHERE NOT EXISTS(
-                        SELECT * FROM puuids
-                        WHERE (puuid=:puuid and gametype=:gametype)
-                    )`,
-                {puuid: accountData['puuids'][gametype],
-                gametype: gametype,
-                discord_id: discordId,
-                summoner_id: accountData['summonerIds'][gametype]
-                },
-                {});
-                let apiKey = interaction.client.apiKeys[gametype];
-                await updateRank(connection, accountData['summonerIds'][gametype], gametype, apiKey, accountData['puuids'][gametype]);
-            }
-
-            // upsert notification member to true
-            await connection.execute(
-                `MERGE INTO notification_members USING dual ON (guild_id=:guild_id AND notification_type='riot' AND discord_id=:discord_id)
-                WHEN MATCHED THEN UPDATE SET toggle=1
-                WHEN NOT MATCHED THEN INSERT
-                VALUES(:guild_id, 'riot', :discord_id, 1)`,
-            {guild_id: interaction.guild.id,
-            discord_id: discordId},
-            {autoCommit:true});
-            try{
-                interaction.reply({content: `You have registered to the Riot account of: ${accountData['riotId']}#${accountData['riotTag']}`, ephemeral:false});
-            }
-            catch(error){
-                try{
-                    interaction.reply({content: `You have registered to the Riot account of: ${accountData['riotId']}#${accountData['riotTag']}`, ephemeral:false});
-                }
-                catch(error){
-                    logDebug(client, "[Riot] Riot register reply error");
-                }
-            }
-
-        }
-        catch(error){
-            logDebug(interaction.client, error);
-            interaction.reply({content:'Database error.', ephemeral:true});
-        }
-        finally{
-            if(connection)
-                connection.close();
-        }
+    catch(error){
+        logDebug(interaction.client, error.message);
+        interaction.editReply({content: 'Database error.'});
     }
-    else
-        interaction.reply({content: `That account could not be found.`, ephemeral:true});
 }
 
 /**
@@ -251,113 +161,67 @@ async function riotRegister(interaction){
 async function riotToggle(interaction){
     logDebug(interaction.client, 'Toggling Riot match history tracker');
 
-    let connection = await oracledb.getConnection(interaction.client.dbLogin);
-
+    const subscriberRoute = `/discord/guilds/${interaction.guild.id}/channels/riot_match_history/subscribers/${interaction.member.id}`;
     try{
-        // upsert discord account
-        await upsertUser(connection, interaction.member.id);
-
-        // select toggle from notification member
-        let result = await connection.execute(
-            `SELECT toggle
-            FROM notification_members
-            WHERE guild_id=:guild_id AND notification_type='riot' AND discord_id=:discord_id`,
-            {guild_id: interaction.guild.id,
-            discord_id: interaction.member.id},
-            {}
-        );
-
-        let toggle = 0;
-        if(result != null && result.rows.length > 0){
-            if(result.rows[0][0] == 0)
-                toggle = 1;
-            else
-                toggle = 0;
+        // unsubscribe if subscribed, a 404 means they were not subscribed so subscribe instead
+        let subscribed = false;
+        try{
+            await api.delete(subscriberRoute);
         }
-
-        // upsert notification member with toggle data (false if it didnt exist before)
-        await connection.execute(
-            `MERGE INTO notification_members USING dual ON (guild_id=:guild_id AND notification_type='riot' AND discord_id=:discord_id)
-            WHEN MATCHED THEN UPDATE SET toggle=:toggle
-            WHEN NOT MATCHED THEN INSERT
-            VALUES(:guild_id, 'riot', :discord_id, :toggle)`,
-        {guild_id: interaction.guild.id,
-        discord_id: interaction.member.id,
-        toggle: toggle},
-        {autoCommit:true});
+        catch(error){
+            if(error.cause?.response?.status != 404)
+                throw error;
+            subscribed = true;
+        }
+        if(subscribed)
+            await api.put(subscriberRoute, {});
 
         // inform user of result
-        if(toggle == 1)
+        if(subscribed)
             interaction.reply({content: 'You are now subscribed to the Riot match history tracker', ephemeral: true});
         else
             interaction.reply({content: 'You are now unsubscribed to the Riot match history tracker', ephemeral: true});
     }
     catch(error){
-        logDebug(interaction.client, error);
-    }
-    finally{
-        if(connection)
-            connection.close();
+        logDebug(interaction.client, error.message);
+        interaction.reply({content: 'Database error.', ephemeral: true});
     }
 }
 
 /**
- * common sql query for upserting to discord_accounts
- * @param {*} connection 
- * @param {*} discordId 
- * @returns 
- */
-async function upsertUser(connection, discordId){
-    return await connection.execute(
-        `INSERT INTO discord_accounts (discord_id, admin)
-        SELECT :discord_id, 0
-        FROM dual
-        WHERE NOT EXISTS(
-            SELECT * FROM discord_accounts
-            WHERE (discord_id = :discord_id)
-        )`,
-        {discord_id: discordId},
-        {}
-    );
-}
-
-/**
- * Using a connection, updates the rank information for a given gametype using summonerId
- * @param {*} connection 
- * @param {*} summonerId 
+ * Updates the rank information of a puuid for a given gametype through the api
+ * @param {*} client 
  * @param {*} gametype 
- * @param {*} apiKey 
  * @param {*} puuid 
  */
-async function updateRank(connection, summonerId, gametype, apiKey, puuid){
-    let apiPath = apiPaths[gametype]['rank'];
-    let apiString = `${apiPath}${summonerId}?api_key=${apiKey}`;
+async function updateRank(client, gametype, puuid){
     try{
-        let res = await axios({
-            method: 'get',
-            url: apiString
-        });
-        var resData = res.data;
+        let res = await axios.get(`${apiPaths[gametype]['rankByPuuid']}${puuid}`, riotHeaders(client, gametype));
+        for(let queueData of res.data){
+            if(!queueData['tier'])
+                continue;
+            try{
+                await api.put(`/riot/${gametype}/${puuid}/${queueData['queueType']}/rank`, {
+                    tier: queueData['tier'],
+                    tierRank: queueData['rank'],
+                    leaguePoints: queueData['leaguePoints']
+                });
+            }
+            catch(error){
+                logDebug(client, error.message);
+            }
+        }
     }
     catch(error){
-        logDebug(interaction.client, error);
+        logDebug(client, error.message);
     }
-    if(resData && resData.length > 0){
-        for(let queueData of resData){
-            await connection.execute(
-                `MERGE INTO ranks USING dual ON (queue=:queue and puuid=:puuid)
-                WHEN MATCHED THEN UPDATE SET tier=:tier, tier_rank=:tier_rank, league_points=:league_points
-                WHEN NOT MATCHED THEN INSERT
-                VALUES(:queue, :puuid, :gametype, :tier, :tier_rank, :league_points)`,
-            {queue: queueData['queueType'],
-                puuid: puuid,
-                gametype: gametype,
-                tier: queueData['tier'],
-                tier_rank: queueData['rank'],
-                league_points: queueData['leaguePoints']
-            },
-            {});
-        }
+}
 
-    }
+/**
+ * Request config with the Riot api key of a gametype in the header, so it never ends up in a url
+ * @param {*} client 
+ * @param {*} gametype 
+ */
+function riotHeaders(client, gametype){
+    return {headers: {'X-Riot-Token': client.apiKeys[gametype]}};
 }
