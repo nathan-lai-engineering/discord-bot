@@ -53,6 +53,14 @@ async function getGuildChannels(client){
             guildChannels[resGuildChannel[0]] = await client.channels.fetch(resGuildChannel[1]);
         }
     }
+    const birthdayResponse = await axios.get(
+        `${client.personalApiUrl}/discord/channels`,
+        {
+            headers: {
+                'x-api-key': client.personalApiKey,
+            },
+        }
+    );
     logDebug(client, '[BIRTHDAY] Notification channel IDs acquired');
     return guildChannels;
 }

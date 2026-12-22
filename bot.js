@@ -13,6 +13,9 @@ const {log, logDebug} = require('./utils/log');
 const {oracleQuery, getOracleCredentials} = require('./utils/oracle');
 require('dotenv/config');
 
+process.on('unhandledRejection', (error) => console.error('[UNHANDLED REJECTION]', error));
+process.on('uncaughtException', (error) => console.error('[UNCAUGHT EXCEPTION]', error));
+
 // =============================================================
 // CLIENT INITIALIZATION
 // =============================================================
@@ -28,6 +31,7 @@ const client = new Discord.Client({
 });
 
 
+client.on('error', console.error);
 
 // load login details for global usage
 client.dbLogin = getOracleCredentials();
@@ -159,11 +163,7 @@ oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => 
   });
 
   // BOT LOGIN
-  try {
-    client.login(client.apiKeys['discord']);
-  } catch (error) {
-    console.log(error);
-  }
+  client.login(client.apiKeys['discord']).catch(console.error);
 });
 
 /**

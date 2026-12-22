@@ -18,8 +18,14 @@ exports.load = (client) => {
 
     const checkRiotData = async () => {
         //let lastChecked = Math.floor((Date.now() - INTERVAL) / 1000) - 60 * 60; // preserved for debugging
-        let lastChecked = await getLastTimeChecked(client, INTERVAL);
         setTimeout(checkRiotData, INTERVAL);
+        let lastChecked;
+        try{
+            lastChecked = await getLastTimeChecked(client, INTERVAL);
+        }
+        catch(error){
+            return logDebug(client, error);
+        }
         logDebug(client, '[RIOT] Beginning interval check on Riot Web API');
 
         // get all registered riot accounts
@@ -87,6 +93,8 @@ exports.load = (client) => {
                 logDebug(client, error);
             }
             await sleep(50); // 1 api call every 50 ms to stay under 20 api calls every 1000 ms limit
+            if(!match['matchData'])
+                continue;
             
             for(let guildId in guildChannels){
                 // get an object of all registered riot accounts in the match AND have tracking on for this guild mapped by PUUID
@@ -99,7 +107,7 @@ exports.load = (client) => {
                     // send embed message based on gametype 
                     let embed = createEmbed(client, match, matchRiotAccounts, gametype, lpStrings);
                     // send the bad boy
-                    guildChannels[guildId].send(embed);
+                    guildChannels[guildId].send(embed).catch(console.error);
                 }
             }
         }
@@ -198,7 +206,7 @@ async function getSubscribedMembers(client){
 function formatMatchMembers(riotAccounts, matchMembers, subscribedMembers, gametype){
     let matchRiotAccounts = {};
     for(let discordId in riotAccounts){
-        if(matchMembers.includes(discordId) && subscribedMembers.includes(discordId)){
+        if(matchMembers.includes(discordId) && subscribedMembers?.includes(discordId)){
             let puuid = riotAccounts[discordId][gametype]['puuid'];
             matchRiotAccounts[puuid] = {
                 summonerName: riotAccounts[discordId]['summonerName'],
