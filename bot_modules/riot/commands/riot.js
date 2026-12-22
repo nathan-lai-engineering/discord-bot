@@ -99,10 +99,6 @@ async function riotRegister(interaction){
         riotIdInput = riotIdInput.split(":")[1];
     }
 
-    const adminDiscordId = process.env.BOT_ADMIN_DISCORD_ID;
-    if(!adminDiscordId)
-        return interaction.reply({content: 'Riot registration is not configured.', ephemeral: true});
-
     await interaction.deferReply();
 
     // acquire account data for both league and tft from Riot Web API
@@ -138,7 +134,7 @@ async function riotRegister(interaction){
             await api.put(`/riot/${gametype}/${accountData['puuids'][gametype]}`, {
                 riotId: accountData['riotId'],
                 riotTag: accountData['riotTag'],
-                adminDiscordId: adminDiscordId
+                adminDiscordId: interaction.client.user.id
             });
             await updateRank(interaction.client, gametype, accountData['puuids'][gametype]);
         }
