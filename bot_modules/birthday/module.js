@@ -30,6 +30,9 @@ exports.load = (client) => {
                     client);
                     if(result && result.rows.length > 0){
                         for(let row of result.rows){
+                            // only announce members of this guild
+                            if(!await guildChannel.guild.members.fetch(row[0]).catch(() => null))
+                                continue;
                             guildChannel.send(`:partying_face: @everyone Today is <@${row[0]}>'s birthday! :partying_face:`);
                         }
                     }
@@ -53,14 +56,6 @@ async function getGuildChannels(client){
             guildChannels[resGuildChannel[0]] = await client.channels.fetch(resGuildChannel[1]);
         }
     }
-    const birthdayResponse = await axios.get(
-        `${client.personalApiUrl}/discord/channels`,
-        {
-            headers: {
-                'x-api-key': client.personalApiKey,
-            },
-        }
-    );
     logDebug(client, '[BIRTHDAY] Notification channel IDs acquired');
     return guildChannels;
 }
