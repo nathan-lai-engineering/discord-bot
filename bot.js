@@ -10,7 +10,7 @@ const fs = require("fs");
 const path = require("path");
 const Discord = require("discord.js");
 const {log, logDebug} = require('./utils/log');
-const {oracleQuery, getOracleCredentials} = require('./utils/oracle');
+// const {oracleQuery, getOracleCredentials} = require('./utils/oracle');
 require('dotenv/config');
 
 process.on('unhandledRejection', (error) => console.error('[UNHANDLED REJECTION]', error));
@@ -34,9 +34,10 @@ const client = new Discord.Client({
 client.on('error', console.error);
 
 // load login details for global usage
-client.dbLogin = getOracleCredentials();
+// client.dbLogin = getOracleCredentials();
 client.debugMode = true;
-client.enabledModules = ['riot', 'tiktok', 'holidays', 'birthday', 'translate', 'vc_alert', 'distube'];
+// client.enabledModules = ['riot', 'tiktok', 'holidays', 'birthday', 'translate', 'vc_alert', 'distube'];
+client.enabledModules = ['tiktok', 'holidays', 'translate', 'distube'];
 if("NATHANLAI_API_KEY" in process.env){
   logDebug(client, "Nathan Lai Personal API Key found.");
 }
@@ -94,12 +95,14 @@ if(client.debugMode)
 // =============================================================
 // BOT OPERATION
 // =============================================================
-oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => {
-  // load api keys from database
-  client.apiKeys = {};
-  for(let apiKey of res.rows){
-    client.apiKeys[apiKey[0]] = apiKey[1];
-  }
+// oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => {
+{
+  // load api keys from env
+  client.apiKeys = {discord: process.env.DISCORD_TOKEN, deepl: process.env.DEEPL_API_KEY};
+  // client.apiKeys = {};
+  // for(let apiKey of res.rows){
+  //   client.apiKeys[apiKey[0]] = apiKey[1];
+  // }
 
   logDebug(client, 'API keys loaded');
 
@@ -164,7 +167,7 @@ oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => 
 
   // BOT LOGIN
   client.login(client.apiKeys['discord']).catch(console.error);
-});
+}
 
 /**
  * Dynamically deploy commands using stored data from database

@@ -1,6 +1,6 @@
 const { DisTube } = require('distube');
 const Discord = require("discord.js");
-const {playOutro} = require('./commands/outro.js');
+// const {playOutro} = require('./commands/outro.js');
 const {logDebug} = require('../../utils/log.js');
 const pathToFfmpeg = require('ffmpeg-static');
 
@@ -30,14 +30,14 @@ exports.load = (client, disConfig) => {
             leaveOnEmpty(oldState);
             joinOnUnjoined(newState);
     
-            const member = oldState.member;
-            const guild = oldState.guild;
+            // const member = oldState.member;
+            // const guild = oldState.guild;
     
-            if(oldState.channel != undefined && oldState.channel.members.has(client.user.id) && !channelEmpty(oldState.channel) && 
-            (client.distube.getQueue(oldState.guild) == undefined || client.distube.getQueue(oldState.guild).songs.length <= 0)){
-                logDebug(client, 'Playing disconnect outro for ' + member.user.username);
-                playOutro(client, member, guild, oldState.channel);
-            }
+            // if(oldState.channel != undefined && oldState.channel.members.has(client.user.id) && !channelEmpty(oldState.channel) && 
+            // (client.distube.getQueue(oldState.guild) == undefined || client.distube.getQueue(oldState.guild).songs.length <= 0)){
+            // logDebug(client, 'Playing disconnect outro for ' + member.user.username);
+            // playOutro(client, member, guild, oldState.channel);
+            // }
         }
     });
 }
