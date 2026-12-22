@@ -96,9 +96,9 @@ if(client.debugMode)
 // BOT OPERATION
 // =============================================================
 // oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => {
-{
-  // load api keys from env
-  client.apiKeys = {discord: process.env.DISCORD_TOKEN, deepl: process.env.DEEPL_API_KEY};
+Promise.all(['discord', 'deepl'].map(getApiKey)).then(([discord, deepl]) => {
+  // load api keys from nathanlai-api
+  client.apiKeys = {discord, deepl};
   // client.apiKeys = {};
   // for(let apiKey of res.rows){
   //   client.apiKeys[apiKey[0]] = apiKey[1];
@@ -167,6 +167,17 @@ if(client.debugMode)
 
   // BOT LOGIN
   client.login(client.apiKeys['discord']).catch(console.error);
+});
+
+/**
+ * Gets an api key from the private nathanlai-api
+ * @param {*} name 
+ */
+async function getApiKey(name){
+  const res = await fetch(new URL(`/api_key?name=${name}`, process.env.NATHANLAI_PRIVATE_API_URL));
+  if(!res.ok)
+    throw new Error(`API key ${name} failed (${res.status})`);
+  return (await res.text()).replace(/^"|"$/g, '');
 }
 
 /**
