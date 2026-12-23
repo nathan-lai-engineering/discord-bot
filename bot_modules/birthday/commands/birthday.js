@@ -1,6 +1,5 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
-const oracledb = require('oracledb');
-const { log, oracle , api} = require('../../../utils');
+const { log, api} = require('../../../utils');
 
 
 module.exports = {
@@ -53,54 +52,29 @@ module.exports = {
  */
 async function birthdaySet(interaction){
     log.logDebug(interaction.client, 'Updating Birthday notification channel on database');
-    let connection = await oracledb.getConnection(interaction.client.dbLogin);
     try{
         // check if user is admin
-        let result = await connection.execute(
-            `SELECT admin
-            FROM discord_accounts
-            WHERE discord_id=:0`,
-            [interaction.member.id],
-            {}
-        );
-
-        // only allow admins to perform command
-        if(result.rows.length > 0){
-            if(result.rows[0][0] == true){
-
-                // insert guild info if doesnt exist
-                await connection.execute(
-                    `INSERT INTO guilds (guild_id)
-                    SELECT :guild_id
-                    FROM dual
-                    WHERE NOT EXISTS(
-                        SELECT * FROM guilds
-                        WHERE (guild_id = :guild_id)
-                    )`,
-                    {guild_id: interaction.guild.id},
-                    {}
-                );
-            
-                // upsert notification channel
-                await connection.execute(
-                    `MERGE INTO notification_channels USING dual ON (guild_id=:guild_id AND notification_type='birthday')
-                    WHEN MATCHED THEN UPDATE SET channel_id=:channel_id
-                    WHEN NOT MATCHED THEN INSERT
-                    VALUES(:guild_id, 'birthday', :channel_id)`,
-                {guild_id: interaction.guild.id,
-                channel_id: interaction.channel.id},
-                {autoCommit:true});
-                return interaction.reply({content: 'Channel successfully set!', ephemeral: true});
-            }
+        let account;
+        try{
+            account = (await api.get(`/discord/accounts/${interaction.member.id}`)).data;
         }
-        interaction.reply({content: 'You are no admin!', ephemeral: true});
+        catch(error){
+            if(error.cause?.response?.status != 404)
+                throw error;
+        }
+        if(!account?.discordBotAdmin)
+            return interaction.reply({content: 'You are no admin!', ephemeral: true});
+
+        // insert guild info if doesnt exist
+        await api.put(`/discord/guilds/${interaction.guild.id}`, {});
+
+        // upsert notification channel
+        await api.put(`/discord/guilds/${interaction.guild.id}/channels/birthdays`, {channelId: interaction.channel.id});
+        return interaction.reply({content: 'Channel successfully set!', ephemeral: true});
     }
     catch(error){
-        log.logDebug(interaction.client, error);
-    }
-    finally{
-        if(connection)
-            connection.close();
+        log.logDebug(interaction.client, error.message);
+        interaction.reply({content: 'Database error.', ephemeral: true});
     }
 }
 
@@ -111,26 +85,24 @@ async function birthdaySet(interaction){
  */
 async function birthdayRegister(interaction){
     log.logDebug(interaction.client, 'Updating Discord Birthday on database');
-    let month = interaction.options.getNumber('month') - 1;
+    let month = interaction.options.getNumber('month');
     let day = interaction.options.getNumber('day');
-    if(month >= 0 && month <= 11){
-        if(day >= 1 && day <= 31){
-            await oracle.oracleQuery(
-                `MERGE INTO discord_accounts USING dual ON (discord_id=:discord_id)
-                WHEN MATCHED THEN UPDATE SET birth_month=:month, birth_day=:day
-                WHEN NOT MATCHED THEN INSERT
-                VALUES(:discord_id, 0, :month, :day)`,
-                {discord_id: interaction.member.id,
-                month: month,
-                day: day},
-                {autoCommit:true},
-                client);
-                log.logDebug(interaction.client, "Birthday registered and updated to database");
-                return interaction.reply({content:'Birthday Registered!', ephemeral:true});
+    if(Number.isInteger(month) && Number.isInteger(day)){
+        try{
+            await api.put(`/discord/accounts/${interaction.member.id}`, {birthMonth: month, birthDay: day});
+            log.logDebug(interaction.client, "Birthday registered and updated to database");
+            return interaction.reply({content:'Birthday Registered!', ephemeral:true});
+        }
+        catch(error){
+            // api rejects dates outside of 1-12, 1-31 or days that do not exist in the month
+            if(error.cause?.response?.status != 400){
+                log.logDebug(interaction.client, error.message);
+                return interaction.reply({content:'Database error.', ephemeral: true});
+            }
         }
     }
 
-    interaction.reply({content:'You did not put a real date', content: ephemeral});
+    interaction.reply({content:'You did not put a real date', ephemeral: true});
     log.logDebug(interaction.client, "Failure to input birthday date");
 }
 

@@ -10,7 +10,6 @@ const fs = require("fs");
 const path = require("path");
 const Discord = require("discord.js");
 const {log, logDebug} = require('./utils/log');
-// const {oracleQuery, getOracleCredentials} = require('./utils/oracle');
 require('dotenv/config');
 
 process.on('unhandledRejection', (error) => console.error('[UNHANDLED REJECTION]', error));
@@ -34,7 +33,6 @@ const client = new Discord.Client({
 client.on('error', console.error);
 
 // load login details for global usage
-// client.dbLogin = getOracleCredentials();
 client.debugMode = true;
 // client.enabledModules = ['riot', 'tiktok', 'holidays', 'birthday', 'translate', 'vc_alert', 'distube'];
 client.enabledModules = ['birthday', 'riot', 'holidays', 'translate'];
@@ -95,14 +93,9 @@ if(client.debugMode)
 // =============================================================
 // BOT OPERATION
 // =============================================================
-// oracleQuery(`SELECT * FROM api_keys`, undefined, undefined, client).then(res => {
 getApiKeys().then(([discord, deepl, league, tft]) => {
   // load api keys from nathanlai-api
   client.apiKeys = {discord, deepl, league, tft};
-  // client.apiKeys = {};
-  // for(let apiKey of res.rows){
-  //   client.apiKeys[apiKey[0]] = apiKey[1];
-  // }
 
   logDebug(client, 'API keys loaded');
 

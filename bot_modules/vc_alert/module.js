@@ -1,5 +1,5 @@
 const {log, logDebug} = require('../../utils/log.js');
-const {oracleQuery} = require('../../utils/oracle.js');
+const api = require('../../utils/api.js');
 const Discord = require("discord.js");
 
 exports.load = (client) => {
@@ -14,12 +14,14 @@ exports.load = (client) => {
             client.lastFiveManAlerts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0};
         }
 
-        let result = await oracleQuery(
-            `SELECT channel_id FROM notification_channels WHERE guild_id=:guildId AND notification_type = 'vc'`, 
-            {guildId: newState.guild.id}, 
-            {},
-            client);
-        if(result && result.rows.length == 1){
+        let alertChannelId;
+        try{
+            alertChannelId = (await api.get(`/discord/guilds/${newState.guild.id}/channels`)).data['vc_alert'];
+        }
+        catch(error){
+            return logDebug(client, error);
+        }
+        if(alertChannelId){
             if(oldState.channelId != newState.channelId){
                 var loadingText, alertText, fivemanText = undefined;
                 var username = newState.member.nickname ? newState.member.nickname : newState.member.user.username;
@@ -71,7 +73,6 @@ exports.load = (client) => {
                     }
                 }
                 if(alertText || fivemanText){
-                    var alertChannelId = result.rows[0][0];
                     client.channels.fetch(alertChannelId)
                     .then(alertChannel => {
                         if(fivemanText){

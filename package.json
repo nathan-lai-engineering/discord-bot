@@ -16,7 +16,6 @@
     "ffmpeg-static": "^5.2.0",
     "jaro-winkler": "^0.2.8",
     "opusscript": "^0.0.8",
-    "oracledb": "^6.2.0",
     "sodium": "^3.0.2"
   },
   "scripts": {

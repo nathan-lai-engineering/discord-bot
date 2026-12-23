@@ -6,7 +6,5 @@ node_modules
 *.md
 temp
 passwords
-oracledb.json
-oracle_wallet
 documentation
 assets/readme-images

@@ -1,6 +1,5 @@
 const {log, logDebug} = require('../../utils/log.js');
-const {oracleQuery} = require('../../utils/oracle.js');
-const oracledb = require('oracledb');
+const api = require('../../utils/api.js');
 
 exports.load = (client) => {
     logDebug(client, 'Loading Birthday tracker module');
@@ -20,21 +19,17 @@ exports.load = (client) => {
         if(now.getDate() != nextHour.getDate()){
             const sendBirthdayMessage = async () => {
                 let guildChannels = await getGuildChannels(client);
+                let birthdays = (await api.get('/discord/birthdays')).data;
                 for(let guildId in guildChannels){
                     let guildChannel = guildChannels[guildId];
-                    let result = await oracleQuery(
-                    `SELECT discord_id FROM discord_accounts WHERE birth_month=:month AND birth_day=:day`, 
-                    {month: nextHour.getMonth(),
-                    day: nextHour.getDate()}, 
-                    {},
-                    client);
-                    if(result && result.rows.length > 0){
-                        for(let row of result.rows){
-                            // only announce members of this guild
-                            if(!await guildChannel.guild.members.fetch(row[0]).catch(() => null))
-                                continue;
-                            guildChannel.send(`:partying_face: @everyone Today is <@${row[0]}>'s birthday! :partying_face:`);
-                        }
+                    for(let discordId in birthdays){
+                        // api months are 1-indexed
+                        if(birthdays[discordId].month != nextHour.getMonth() + 1 || birthdays[discordId].date != nextHour.getDate())
+                            continue;
+                        // only announce members of this guild
+                        if(!await guildChannel.guild.members.fetch(discordId).catch(() => null))
+                            continue;
+                        guildChannel.send(`:partying_face: @everyone Today is <@${discordId}>'s birthday! :partying_face:`);
                     }
                 }
             }
@@ -49,12 +44,11 @@ exports.load = (client) => {
 
 async function getGuildChannels(client){
     let guildChannels = {};
-    let resGuildChannels = await oracleQuery(
-        `SELECT guild_id, channel_id FROM notification_channels WHERE notification_type='birthday'`, {}, {});
-    if(resGuildChannels != null && resGuildChannels.rows.length > 0){
-        for(let resGuildChannel of resGuildChannels.rows){
-            guildChannels[resGuildChannel[0]] = await client.channels.fetch(resGuildChannel[1]);
-        }
+    let res = await api.get('/discord/channels');
+    for(let {guildId, channelId} of res.data['birthdays'] ?? []){
+        let channel = await client.channels.fetch(channelId).catch(error => logDebug(client, error));
+        if(channel)
+            guildChannels[guildId] = channel;
     }
     logDebug(client, '[BIRTHDAY] Notification channel IDs acquired');
     return guildChannels;

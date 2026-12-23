@@ -1,5 +1,5 @@
 # discord-bot
-Discord bot created using the Discord.js API with data hosted on Oracle Autonomous Database.
+Discord bot created using the Discord.js API with data from my personal API (nathanlai-api).
 
 
     
