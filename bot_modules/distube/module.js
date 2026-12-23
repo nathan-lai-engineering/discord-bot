@@ -1,6 +1,7 @@
 const { DisTube } = require('distube');
+const { YouTubePlugin } = require('@distube/youtube');
 const Discord = require("discord.js");
-// const {playOutro} = require('./commands/outro.js');
+const {playOutro} = require('./commands/outro.js');
 const {logDebug} = require('../../utils/log.js');
 const pathToFfmpeg = require('ffmpeg-static');
 
@@ -8,18 +9,17 @@ const pathToFfmpeg = require('ffmpeg-static');
 exports.load = (client, disConfig) => {
     logDebug(client, 'Loading Distube module');
     client.distube = new DisTube(client, {
+        "plugins": [new YouTubePlugin()],
         "emitAddSongWhenCreatingQueue": false,
         "emitNewSongOnly": true,
-        "leaveOnStop": false,
         "nsfw": true,
-        "ffmpeg": {path: pathToFfmpeg}
+        "ffmpeg": {path: process.env.FFMPEG_PATH ?? pathToFfmpeg}
         });
     client.distube.eventFunctionsQueue = {};
     client.distube.lastJoined = Date.now();
 
     createEvent(client, "addSong", "ADDED SONG TO QUEUE: ");
     createEvent(client, "playSong", "NOW PLAYING: ");
-    createEvent(client, "searchNoResult", "COULD NOT FIND SONG: ");
 
     client.distube.on("error", (error) => console.log(error));
     client.distube.on("debug", (error) => console.log(error));
@@ -30,14 +30,14 @@ exports.load = (client, disConfig) => {
             leaveOnEmpty(oldState);
             joinOnUnjoined(newState);
     
-            // const member = oldState.member;
-            // const guild = oldState.guild;
+            const member = oldState.member;
+            const guild = oldState.guild;
     
-            // if(oldState.channel != undefined && oldState.channel.members.has(client.user.id) && !channelEmpty(oldState.channel) && 
-            // (client.distube.getQueue(oldState.guild) == undefined || client.distube.getQueue(oldState.guild).songs.length <= 0)){
-            // logDebug(client, 'Playing disconnect outro for ' + member.user.username);
-            // playOutro(client, member, guild, oldState.channel);
-            // }
+            if(oldState.channel != undefined && oldState.channel.members.has(client.user.id) && !channelEmpty(oldState.channel) && 
+            (client.distube.getQueue(oldState.guild) == undefined || client.distube.getQueue(oldState.guild).songs.length <= 0)){
+            logDebug(client, 'Playing disconnect outro for ' + member.user.username);
+            playOutro(client, member, guild, oldState.channel);
+            }
         }
     });
 }

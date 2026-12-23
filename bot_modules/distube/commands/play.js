@@ -21,7 +21,10 @@ module.exports = {
         interaction.client.distube.play(interaction.member.voice.channel, songUrl, {
             member: interaction.member,
             textChannel: interaction.channel
-        }); 
+        }).catch(error => {
+            logDebug(interaction.client, error);
+            interaction.followUp({content: `Could not play that: ${error.message}`, ephemeral: true});
+        });
         interaction.reply({content:'Added to queue', ephemeral: true});
 	},
 };

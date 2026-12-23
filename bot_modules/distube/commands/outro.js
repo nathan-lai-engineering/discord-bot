@@ -1,7 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const {logDebug} = require('../../../utils/log');
-const {oracleQuery} = require('../../../utils/oracle');
-const oracledb = require('oracledb');
+const api = require('../../../utils/api');
 
 
 
@@ -66,7 +65,7 @@ module.exports = {
                 let url = interaction.options.getString('url');
                 let start = interaction.options.getNumber('start');
                 if(start < 0){
-                    logDebug(client, interaction.member + ' failed /outro set parameters');
+                    logDebug(interaction.client, interaction.member + ' failed /outro set parameters');
                     interaction.reply({content: 'Start is atleast 0 seconds...', ephemeral: true});
                     return;
                 }
@@ -79,38 +78,22 @@ module.exports = {
                     return;
                 }
 
-                const oracleLogin = require('../../../oracledb.json');
-                let connection = await oracledb.getConnection(oracleLogin);
-            
+                if(url.length > 128){
+                    interaction.reply({content: 'That url is too long, max of 128 characters.', ephemeral: true});
+                    return;
+                }
+
                 try{
-                    await connection.execute(
-                        `INSERT INTO discord_accounts (discord_id, admin)
-                        SELECT :0, 0
-                        FROM dual
-                        WHERE NOT EXISTS(
-                            SELECT * FROM discord_accounts
-                            WHERE (discord_id = :1)
-                        )`,
-                        [interaction.member.id, interaction.member.id],
-                        {}
-                    );
-                    connection.execute(
-                        `MERGE INTO outros USING dual ON (discord_id = :discord_id)
-                        WHEN MATCHED THEN UPDATE SET url=:url,start_second=:start_second, duration_second=:duration_second, toggle=1
-                        WHEN NOT MATCHED THEN INSERT
-                            VALUES(:discord_id, :url, :start_second, :duration_second, 1)`,
-                        {discord_id: interaction.member.id,
+                    await api.put(`/discord/accounts/${interaction.member.id}/outro`, {
                         url: url,
-                        start_second: start,
-                        duration_second: duration},
-                        {autoCommit:true}
-                    );
+                        startTime: Math.round(start),
+                        duration: Math.ceil(duration)
+                    });
                 }
                 catch(error){
-                    console.error(error);
-                }
-                finally{
-                    connection.close();
+                    logDebug(interaction.client, error);
+                    interaction.reply({content: 'Failed to save.', ephemeral: true});
+                    return;
                 }
 
                 interaction.reply({content:'Successfully saved.', ephemeral: true});
@@ -135,33 +118,23 @@ module.exports = {
      */
     async playOutro(client, member, guild, channel){
         const distube = client.distube;
-        return oracleQuery(
-            `SELECT * 
-            FROM outros
-            WHERE discord_id=:0`,
-            [member.id],
-            {},
-            client
-        ).then(res => {
-            if(res.rows.length > 0){
-                let url, start, duration, toggle;
-                [_, url, start, duration, toggle] = res.rows[0];
-                
-                if(toggle != 0){
-                    let currentQueue = distube.queues.get(guild);
-
-                    if(currentQueue != null && currentQueue.playing){
-                        return false;
-                    }
-                    else {
-                        playSongPriority(url, channel, client, start);
-                        delayedSkipGradual(duration, client, guild);
-                    }
-                    return true;
-                }  
-            }
+        let outro;
+        try{
+            outro = (await api.get(`/discord/accounts/${member.id}/outro`)).data;
+        }
+        catch(error){
+            if(error.cause?.response?.status != 404)
+                logDebug(client, error);
             return false;
-        });
+        }
+
+        let currentQueue = distube.queues.get(guild);
+        if(currentQueue != null && currentQueue.playing){
+            return false;
+        }
+        playSongPriority(outro.url, channel, client, outro.startTime);
+        delayedSkipGradual(outro.duration, client, guild);
+        return true;
     }
 };
 
@@ -237,44 +210,32 @@ function delayedSkipGradualHelper(client, guild, interval, volume){
 }
 
 /**
- * Toggles on and off the outro function through the database
+ * Toggles the outro by soft deleting or restoring it with a put without a url, the saved outro is kept while off
  * @param {*} client 
  * @param {*} interaction 
  */
 async function outroToggle(client, interaction){
-    const oracleLogin = require('../../../oracledb.json');
-    const connection = await oracledb.getConnection(oracleLogin);
-
+    const outroRoute = `/discord/accounts/${interaction.member.id}/outro`;
     try{
-        let res = await connection.execute(
-            `SELECT toggle
-            FROM outros
-            WHERE discord_id = :0`,
-            [interaction.member.id],
-            {}
-        );
-        let toggle = res.rows[0][0];
-        if(toggle == 0){
-            toggle = 1;
-        }
-        else {
-            toggle = 0;
-        }
-        await connection.execute(
-            `UPDATE outros
-            SET toggle = :0
-            WHERE discord_id = :1`, 
-            [toggle, interaction.member.id], 
-            {autoCommit: true}
-        );
-        interaction.reply({content:`Outro toggled ${toggle == 0 ? 'off': 'on'}`, ephemeral: true});
+        await api.delete(outroRoute);
+        return interaction.reply({content: 'Outro toggled off', ephemeral: true});
     }
     catch(error){
+        // 404 means there is no active outro, so try to turn a deleted one back on
+        if(error.cause?.response?.status != 404){
+            interaction.reply({content: 'Toggle failed', ephemeral: true});
+            return logDebug(client, error);
+        }
+    }
+
+    try{
+        await api.put(outroRoute, {});
+        interaction.reply({content: 'Outro toggled on', ephemeral: true});
+    }
+    catch(error){
+        if(error.cause?.response?.status == 404)
+            return interaction.reply({content: 'You do not have an outro, use /outro set', ephemeral: true});
         interaction.reply({content: 'Toggle failed', ephemeral: true});
         logDebug(client, error);
-    }
-    finally{
-        if(connection)
-            connection.close();
     }
 }
